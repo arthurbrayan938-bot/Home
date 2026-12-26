@@ -1,0 +1,118 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Boneco Espelho</title>
+<style>
+body{margin:0;background:#171a2b;color:#fff;font-family:system-ui,sans-serif;text-align:center;padding:12px}
+button{font-size:18px;padding:14px 24px;border:0;border-radius:30px;background:#ff7043;color:#fff}
+#palco{display:flex;flex-wrap:wrap;gap:8px;justify-content:center}
+canvas{width:min(100%,520px);border-radius:16px;background:#2a2f4a;display:none}
+</style>
+</head>
+<body>
+<h2>Boneco Espelho</h2>
+<p id="msg">Toque no botão e permita o uso da câmera frontal. O vídeo não é enviado nem salvo.</p>
+<button id="btn">Abrir câmera</button>
+<div id="palco"><canvas id="cam"></canvas><canvas id="bon"></canvas></div>
+<script type="module">
+const V='https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14';
+const M='https://storage.googleapis.com/mediapipe-models/';
+const $=id=>document.getElementById(id), a=$('cam').getContext('2d'), b=$('bon').getContext('2d');
+const video=document.createElement('video'); video.playsInline=true; video.muted=true;
+let face, pose, hand, surgiu=0, ultimo=-1;
+
+$('btn').onclick=async()=>{
+  $('btn').hidden=true; $('msg').textContent='Abrindo a câmera…';
+  try{
+    video.srcObject=await navigator.mediaDevices.getUserMedia({video:{facingMode:'user',width:640,height:480}});
+    await video.play();
+    $('msg').textContent='Carregando o boneco (pode levar alguns segundos)…';
+    const {FilesetResolver,FaceLandmarker,PoseLandmarker,HandLandmarker}=await import(V+'/vision_bundle.mjs');
+    const fs=await FilesetResolver.forVisionTasks(V+'/wasm');
+    const op=(p,extra)=>({baseOptions:{modelAssetPath:M+p},runningMode:'VIDEO',...extra});
+    face=await FaceLandmarker.createFromOptions(fs,op('face_landmarker/face_landmarker/float16/1/face_landmarker.task',{outputFaceBlendshapes:true}));
+    pose=await PoseLandmarker.createFromOptions(fs,op('pose_landmarker/pose_landmarker_lite/float16/1/pose_landmarker_lite.task'));
+    hand=await HandLandmarker.createFromOptions(fs,op('hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task',{numHands:2}));
+    for(const c of [a.canvas,b.canvas]){c.width=video.videoWidth;c.height=video.videoHeight;c.style.display='block';}
+    $('msg').textContent='Mexa o rosto e o corpo! Afaste-se para aparecer o corpo inteiro.';
+    loop();
+  }catch(e){
+    $('msg').textContent='Não deu certo: '+e.message+'. Confira a permissão da câmera e a internet.';
+    $('btn').hidden=false;
+  }
+};
+
+function loop(){
+  requestAnimationFrame(loop);
+  if(video.currentTime===ultimo) return;
+  ultimo=video.currentTime;
+  const t=performance.now(), W=a.canvas.width, H=a.canvas.height;
+  a.save(); a.translate(W,0); a.scale(-1,1); a.drawImage(video,0,0,W,H); a.restore();
+  const f=face.detectForVideo(video,t), p=pose.detectForVideo(video,t), h=hand.detectForVideo(video,t);
+  b.clearRect(0,0,W,H);
+  const px=l=>({x:(1-l.x)*W,y:l.y*H,v:l.visibility??1});
+  if(p.landmarks[0]) corpo(p.landmarks[0].map(px));
+  for(const m of h.landmarks) mao(m.map(px));
+  if(f.faceLandmarks[0]){
+    surgiu||=t;
+    cabeca(f.faceLandmarks[0].map(px),Object.fromEntries(f.faceBlendshapes[0].categories.map(c=>[c.categoryName,c.score])),Math.min(1,(t-surgiu)/500));
+  }
+}
+
+function linha(pts,cor,lw){
+  b.strokeStyle=cor; b.lineWidth=lw; b.lineCap=b.lineJoin='round';
+  b.beginPath(); pts.forEach((q,i)=>i?b.lineTo(q.x,q.y):b.moveTo(q.x,q.y)); b.stroke();
+}
+function oval(x,y,rx,ry,cor){
+  b.fillStyle=cor; b.beginPath(); b.ellipse(x,y,Math.max(rx,0),Math.max(ry,0),0,0,7); b.fill();
+}
+function corpo(L){
+  const s1=L[11],s2=L[12], w=Math.hypot(s1.x-s2.x,s1.y-s2.y);
+  const ver=(i,base,dx,dy)=>L[i].v>.5?L[i]:{x:base.x+dx*w,y:base.y+dy*w};
+  const q1=ver(23,s1,0,1.4), q2=ver(24,s2,0,1.4);
+  for(const [s,q,c,m,j,pe] of [[s1,q1,13,15,25,27],[s2,q2,14,16,26,28]]){
+    const joelho=ver(j,q,0,.9), pezinho=ver(pe,joelho,0,.9);
+    linha([q,joelho,pezinho],'#3949ab',w*.24);
+    oval(pezinho.x,pezinho.y,w*.18,w*.12,'#222');
+    const cot=ver(c,s,0,.7), punho=ver(m,cot,0,.65);
+    linha([s,cot,punho],'#ffcc80',w*.17);
+    linha([s,cot],'#26c6da',w*.23);
+    oval(punho.x,punho.y,w*.11,w*.11,'#ffcc80');
+  }
+  linha([s1,s2,q2,q1,s1],'#26c6da',w*.2);
+  b.fillStyle='#26c6da'; b.beginPath(); [s1,s2,q2,q1].forEach(q=>b.lineTo(q.x,q.y)); b.fill();
+}
+function mao(m){
+  const w=Math.hypot(m[0].x-m[9].x,m[0].y-m[9].y);
+  for(const d of [[0,1,2,3,4],[0,5,6,7,8],[0,9,10,11,12],[0,13,14,15,16],[0,17,18,19,20]])
+    linha(d.map(i=>m[i]),'#ffcc80',w*.25);
+}
+function cabeca(L,s,pop){
+  const e=L[263], d=L[33], cx=(L[234].x+L[454].x)/2, cy=(L[10].y+L[152].y)/2;
+  const r=Math.hypot(L[10].x-L[152].x,L[10].y-L[152].y)*.62*pop;
+  const gx=(L[1].x-(e.x+d.x)/2)*.6, gy=(L[1].y-cy)*.25;
+  b.save(); b.translate(cx,cy); b.rotate(Math.atan2(d.y-e.y,d.x-e.x));
+  oval(0,-r*.15,r*1.08,r*1.05,'#5d4037');
+  oval(0,r*.05,r*.95,r,'#ffcc80');
+  for(const [lado,nome] of [[-1,'Left'],[1,'Right']]){
+    const x=lado*r*.38+gx, y=-r*.15+gy, aberto=Math.max(0,1-(s['eyeBlink'+nome]||0)*1.6);
+    if(aberto<.12) linha([{x:x-r*.18,y},{x:x+r*.18,y}],'#3e2723',r*.06);
+    else{ oval(x,y,r*.2,r*.22*aberto,'#fff'); oval(x+gx*.3,y,r*.1,r*.11*aberto,'#222'); }
+    const sob=y-r*.34-(s.browInnerUp||0)*r*.18+(s['browDown'+nome]||0)*r*.12;
+    linha([{x:x-r*.18,y:sob},{x:x+r*.18,y:sob}],'#5d4037',r*.08);
+  }
+  oval(gx*1.5,r*.12+gy,r*.09,r*.08,'#ffab66');
+  const abre=s.jawOpen||0, riso=((s.mouthSmileLeft||0)+(s.mouthSmileRight||0))/2;
+  const bico=s.mouthPucker||0, mw=r*(.3+.2*riso-.17*bico), my=r*.47+gy, canto=my-riso*r*.16;
+  b.beginPath(); b.moveTo(gx-mw,canto);
+  b.quadraticCurveTo(gx,my-abre*r*.15,gx+mw,canto);
+  b.quadraticCurveTo(gx,my+r*.08+abre*r*.7+riso*r*.15,gx-mw,canto);
+  b.fillStyle='#8e2430'; b.fill(); b.strokeStyle='#c2504f'; b.lineWidth=r*.06; b.stroke();
+  if((s.tongueOut||0)>.3) oval(gx,my+r*.25,r*.14,r*.2,'#ff6f91');
+  b.restore();
+}
+</script>
+</body>
+</html>
